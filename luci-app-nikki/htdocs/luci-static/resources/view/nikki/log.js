@@ -1,148 +1,73 @@
 'use strict';
-'require form';
-'require view';
-'require uci';
 'require fs';
+'require view';
+'require ui';
 'require poll';
 'require tools.nikki as nikki';
 
 return view.extend({
-    load: function () {
-        return Promise.all([
-            uci.load('nikki'),
-            nikki.getAppLog(),
-            nikki.getCoreLog()
-        ]);
-    },
-    render: function (data) {
-        const appLog = data[1];
-        const coreLog = data[2];
+	title: _('日志'),
 
-        let m, s, o;
+	render: function() {
+		var which = 'app';
+		var follow = true;
+		var pre = E('pre', { style: 'max-height:60vh;overflow:auto;font-size:12px;line-height:1.4;background:rgba(0,0,0,.3);color:#ddd;border-radius:6px;padding:10px;white-space:pre-wrap;word-break:break-all' }, '加载中…');
 
-        m = new form.Map('nikki');
+		function tail(text, n) {
+			var lines = String(text || '').split('\n');
+			return lines.slice(-n).join('\n');
+		}
 
-        s = m.section(form.NamedSection, 'log', 'log', _('Log'));
+		function refresh() {
+			if (!follow) return;
+			fs.read_direct('/var/log/nikki/' + which + '.log').then(function(text) {
+				var t = tail(text, 200);
+				var atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+				pre.textContent = t || '（空）';
+				if (atBottom) pre.scrollTop = pre.scrollHeight;
+			}).catch(function(e) { pre.textContent = '（日志读取失败: ' + e + '）'; });
+		}
 
-        s.tab('log_config', _('Log Config'));
+		function tabBtn(name, label) {
+			var b = E('button', { class: 'btn ' + (which === name ? 'cbi-button-apply' : 'cbi-button-reset'), style: 'margin-right:6px' }, label);
+			b.onclick = function() {
+				which = name;
+				btns.querySelectorAll('button').forEach(function(x) { x.className = 'btn cbi-button-reset'; });
+				b.className = 'btn cbi-button-apply';
+				refresh();
+			};
+			return b;
+		}
 
-        o = s.taboption('log_config', form.Flag, 'clear_at_stop', _('Clear At Stop'));
-        o.rmempty = false;
+		var btns = E('div', { style: 'display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0' }, [
+			tabBtn('app', '应用日志'), tabBtn('core', '内核日志'),
+			E('button', { class: 'btn cbi-button-reset', onclick: function() {
+				follow = !follow; this.textContent = follow ? '暂停跟踪' : '继续跟踪';
+				if (follow) refresh();
+			} }, '暂停跟踪'),
+			E('button', { class: 'btn cbi-button-warning', onclick: function() {
+				var p = which === 'app' ? nikki.clearAppLog() : nikki.clearCoreLog();
+				Promise.resolve(p).then(refresh);
+			} }, '清空'),
+			E('button', { class: 'btn cbi-button-action', onclick: function() {
+				fs.read_direct('/var/log/nikki/' + which + '.log').then(function(text) {
+					var a = document.createElement('a');
+					a.href = URL.createObjectURL(new Blob([text || ''], { type: 'text/plain' }));
+					a.download = 'nikki-' + which + '.log'; a.click();
+				});
+			} }, '下载'),
+			E('button', { class: 'btn cbi-button-reset', onclick: function() {
+				nikki.debug(); ui.showNotice('诊断', '已生成 /var/log/nikki/debug.log，可在下载处改名取回');
+			} }, '生成诊断')
+		]);
 
-        o = s.taboption('log_config', form.Flag, 'scheduled_clear', _('Scheduled Clear'));
-        o.rmempty = false;
+		poll.add(refresh, 5);
+		refresh();
 
-        o = s.taboption('log_config', form.Value, 'scheduled_clear_cron', _('Scheduled Clear Cron'));
-        o.retain = true;
-        o.rmempty = false;
-        o.depends('scheduled_clear', '1');
-
-        o = s.taboption('log_config', form.Value, 'scheduled_clear_size_limit', _('Scheduled Clear Size Limit'));
-        o.retain = true;
-        o.rmempty = false;
-        o.datatype = 'uinteger';
-        o.depends('scheduled_clear', '1');
-
-        o = s.taboption('log_config', form.ListValue, 'scheduled_clear_size_limit_unit', _('Scheduled Clear Size Limit Unit'));
-        o.retain = true;
-        o.rmempty = false;
-        o.depends('scheduled_clear', '1');
-        o.value('KB', 'KB');
-        o.value('MB', 'MB');
-        o.value('GB', 'GB');
-
-        s.tab('app_log', _('App Log'));
-
-        o = s.taboption('app_log', form.Button, 'clear_app_log');
-        o.inputstyle = 'negative';
-        o.inputtitle = _('Clear Log');
-        o.onclick = function (_, section_id) {
-            m.lookupOption('_app_log', section_id)[0].getUIElement(section_id).setValue('');
-            return nikki.clearAppLog();
-        };
-
-        o = s.taboption('app_log', form.TextValue, '_app_log');
-        o.rows = 25;
-        o.wrap = false;
-        o.load = function (section_id) {
-            return appLog;
-        };
-        o.write = function (section_id, formvalue) {
-            return true;
-        };
-        poll.add(L.bind(function () {
-            const option = this;
-            return L.resolveDefault(nikki.getAppLog()).then(function (log) {
-                option.getUIElement('log').setValue(log);
-            });
-        }, o));
-
-        o = s.taboption('app_log', form.Button, 'scroll_app_log_to_bottom');
-        o.inputtitle = _('Scroll To Bottom');
-        o.onclick = function (_, section_id) {
-            const element = m.lookupOption('_app_log', section_id)[0].getUIElement(section_id).node.firstChild;
-            element.scrollTop = element.scrollHeight;
-        };
-
-        s.tab('core_log', _('Core Log'));
-
-        o = s.taboption('core_log', form.Button, 'clear_core_log');
-        o.inputstyle = 'negative';
-        o.inputtitle = _('Clear Log');
-        o.onclick = function (_, section_id) {
-            m.lookupOption('_core_log', section_id)[0].getUIElement(section_id).setValue('');
-            return nikki.clearCoreLog();
-        };
-
-        o = s.taboption('core_log', form.TextValue, '_core_log');
-        o.rows = 25;
-        o.wrap = false;
-        o.load = function (section_id) {
-            return coreLog;
-        };
-        o.write = function (section_id, formvalue) {
-            return true;
-        };
-        poll.add(L.bind(function () {
-            const option = this;
-            return L.resolveDefault(nikki.getCoreLog()).then(function (log) {
-                option.getUIElement('log').setValue(log);
-            });
-        }, o));
-
-        o = s.taboption('core_log', form.Button, 'scroll_core_log_to_bottom');
-        o.inputtitle = _('Scroll To Bottom');
-        o.onclick = function (_, section_id) {
-            const element = m.lookupOption('_core_log', section_id)[0].getUIElement(section_id).node.firstChild;
-            element.scrollTop = element.scrollHeight;
-        };
-
-        s.tab('debug_log', _('Debug Log'));
-
-        o = s.taboption('debug_log', form.Button, '_generate_download_debug_log');
-        o.inputstyle = 'negative';
-        o.inputtitle = _('Generate & Download');
-        o.onclick = function () {
-            return nikki.debug().then(function () {
-                fs.read_direct(nikki.debugLogPath, 'blob').then(function (data) {
-                    // create url
-                    const url = window.URL.createObjectURL(data, { type: 'text/markdown' });
-                    // create link
-                    const link = document.createElement('a');
-                    link.href = url;
-                    link.download = 'debug.log';
-                    // append to body
-                    document.body.appendChild(link);
-                    // download
-                    link.click();
-                    // remove from body
-                    document.body.removeChild(link);
-                    // revoke url
-                    window.URL.revokeObjectURL(url);
-                });
-            });
-        };
-
-        return m.render();
-    }
+		return E('div', [
+			E('h2', {}, '日志'),
+			E('div', { style: 'font-size:.85em;opacity:.6;margin-bottom:4px' }, '每 5 秒自动跟踪最后 200 行；订阅 URL 与密钥已在诊断导出中脱敏。'),
+			btns, pre
+		]);
+	}
 });
